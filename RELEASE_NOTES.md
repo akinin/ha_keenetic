@@ -1,3 +1,14 @@
+# v2.1.5
+
+## Fixed
+
+- Report the request path, HTTP status, and `Content-Type` when Keenetic sends an unexpected response during setup or connection validation ([#32](https://github.com/akinin/ha_keenetic/issues/32)).
+- Use the same diagnostic for malformed JSON, arrays, and scalar JSON values.
+
+## Updating
+
+Update through HACS and restart Home Assistant.
+
 # v2.1.4
 
 ## Fixed

@@ -20,6 +20,11 @@ from .processor_wifi import WiFiProcessor
 
 _LOGGER = logging.getLogger(__name__)
 
+
+class KeeneticResponseError(aiohttp.ClientError):
+    """The router returned an unexpected response to a data request."""
+
+
 @dataclass
 class KeeneticFullData:
     show_system: dict[str, Any]
@@ -328,22 +333,39 @@ class Router:
             raise Exception("TimeoutError") from err
         return True
 
-    async def reguest_api(self, method: str, endpoint: str, json: Mapping[str, Any] | None = None, headers: str | None = None) -> tuple[aiohttp.ClientResponse]:
+    async def reguest_api(
+        self,
+        method: str,
+        endpoint: str,
+        json: Mapping[str, Any] | None = None,
+        headers: str | None = None,
+        *,
+        expect_object: bool = False,
+    ) -> Any:
         url = self.url_router + endpoint
         try:
             _LOGGER.debug(f'{self._mac} request - {endpoint} - {json}')
             async with self._session.request(method=method, url=url, json=json, headers=headers) as res:
-                if res.status == 200 and res.content_type == 'application/json':
-                    result = await res.json()
-                elif res.status == 200 and res.content_type == 'application/javascript':
-                    result = await res.text()
-                    result = self.data_parser(result)
-                else:
-                    result = res
                 _LOGGER.debug(f'{self._mac} status - {endpoint} {res.status}')
+                result = res
+                try:
+                    if res.status == 200 and res.content_type == 'application/json':
+                        result = await res.json()
+                    elif res.status == 200 and res.content_type == 'application/javascript':
+                        result = self.data_parser(await res.text())
+                except (ValueError, IndexError):
+                    if not expect_object:
+                        raise
+
+                if expect_object and not isinstance(result, dict):
+                    content_type = res.headers.get("Content-Type", "<missing>")
+                    raise KeeneticResponseError(
+                        f"Keenetic {method.upper()} {endpoint}: expected a response object "
+                        f"(HTTP {res.status}, Content-Type: {content_type})"
+                    )
+                return result
         except asyncio.TimeoutError as err:
             raise Exception("TimeoutError") from err
-        return result
 
     async def get_wifi_interfaces(self):
         """Get information about WiFi interfaces."""
@@ -420,9 +442,16 @@ class Router:
             _LOGGER.error(f"Error processing USB ports: {ex}", exc_info=True)
             return {}
 
-    async def api(self, method: str, endpoint: str, json: Mapping[str, Any] | None = None):
+    async def api(
+        self,
+        method: str,
+        endpoint: str,
+        json: Mapping[str, Any] | None = None,
+        *,
+        expect_object: bool = False,
+    ):
         await self.auth()
-        return await self.reguest_api(method, endpoint, json)
+        return await self.reguest_api(method, endpoint, json, expect_object=expect_object)
 
     async def auth(self):
         response = await self.reguest_api("get", "/auth")
@@ -444,7 +473,7 @@ class Router:
         return await self.api("post", "/rci/webhelp/release-notes", {"version":f"{version}","locale":"ru","channel":f"{channel}"})
 
     async def show_identification(self):
-        return await self.api("get", "/rci/show/identification")
+        return await self.api("get", "/rci/show/identification", expect_object=True)
 
     async def async_reboot(self):
         return await self.api("post", "/rci/system/reboot", {})
@@ -460,13 +489,13 @@ class Router:
         return True
 
     async def show_system(self):
-        return await self.api("get", "/rci/show/system")
+        return await self.api("get", "/rci/show/system", expect_object=True)
 
     async def show_system_mode(self):
-        return await self.api("get", "/rci/show/system/mode")
+        return await self.api("get", "/rci/show/system/mode", expect_object=True)
 
     async def show_version(self):
-        return await self.api("get", "/rci/show/version")
+        return await self.api("get", "/rci/show/version", expect_object=True)
 
     async def ndm_components(self):
         return await self.api("get", "/ndmComponents.js")
@@ -475,7 +504,7 @@ class Router:
         return await self.api("get", "/rci/show/ip/hotspot/host")
 
     async def show_interface(self):
-        return await self.api("get", "/rci/show/interface")
+        return await self.api("get", "/rci/show/interface", expect_object=True)
 
     async def get_interface_admin_states(self) -> dict[str, bool]:
         """Read configured interface enablement, not physical link status."""
@@ -539,7 +568,7 @@ class Router:
         return await self.api("get", f"/rci/show/rc/interface/ip/global")
 
     async def show_rc_system(self):
-        return await self.api("get", "/rci/show/rc/system")
+        return await self.api("get", "/rci/show/rc/system", expect_object=True)
 
     async def ip_hotspot_host_list(self):
         return await self.api("get", "/rci/ip/hotspot/host")
